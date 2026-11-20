@@ -23,9 +23,9 @@ from utilities.file import load_torch
 # ============================================================
 # VMamba-T CXR: backbone SSM tiền huấn luyện ImageNet (phương án A, 2026-11-08)
 # Mục tiêu: So sánh đường quét trên một backbone mà mọi khối trộn token đều là SS2D đã tiền huấn luyện, thay vì chèn khối SSM ngẫu nhiên vào CNN
-# (v2: khối chèn chỉ đổi đặc trưng sau stage 3 khoảng 0,18%, mô hình trùng ConvNeXt-T)
+# (v3: khối chèn chỉ đổi đặc trưng sau stage 3 khoảng 0,18%, mô hình trùng ConvNeXt-T)
 # ** VMamba-T [s1l8] (Liu et al., NeurIPS 2024): 30,2 triệu tham số, ImageNet-1K 82,6% top-1 (ConvNeXt-T 82,1%), mã gốc models/third_party/vmamba (MIT)
-# ** Bốn tuyến quét của VMamba (hàng xuôi, cột xuôi, hàng ngược, cột ngược) đúng bằng bảng tuyến M-ras của v2, nên M-ras ở đây là VMamba-T nguyên bản
+# ** Bốn tuyến quét của VMamba (hàng xuôi, cột xuôi, hàng ngược, cột ngược) đúng bằng bảng tuyến M-ras của v3, nên M-ras ở đây là VMamba-T nguyên bản
 #
 # Kiến trúc:
 #   1. VMamba-T: patch embed (stride 4) --> 4 stage (2, 2, 8, 2 khối VSS; 96, 192, 384, 768 kênh) --> LayerNorm --> pooling trung bình: (b, 768)
@@ -33,7 +33,7 @@ from utilities.file import load_torch
 #   3. Ở các stage ROUTE_STAGES (mặc định stage 3, 4: lưới R / 16 và R / 32), SS2D quét bằng hoán vị gather (clis.RoutePermute) thay cho cross scan Triton.
 #      vm_clis / vm_rand thêm 2 tuyến ghép cặp (CLIS ± / cặp ngẫu nhiên ±). Tham số của 2 tuyến mới chép từ tuyến hàng xuôi / hàng ngược,
 #      riêng hàng C của x_proj và D đặt 0 nên tuyến mới cho đầu ra 0: ở bước 0 vm_clis / vm_rand trùng VMamba-T tiền huấn luyện
-#      (cùng ý tưởng khởi tạo 0 phép chiếu ra của v2). C nhận gradient ngay từ bước đầu vì trạng thái ẩn h khác 0
+#      (cùng ý tưởng khởi tạo 0 phép chiếu ra của v3). C nhận gradient ngay từ bước đầu vì trạng thái ẩn h khác 0
 #      route_init = "copy" (2026-11-10): chép đủ cả hàng C và D, tuyến mới hoạt động ngay từ bước 0 (không còn trùng VMamba-T tiền huấn luyện).
 #      Lý do: sau huấn luyện full-data với "zero", ||tổng tuyến thêm|| chỉ bằng vài phần trăm ||tổng tuyến gốc|| (analysis/route_engagement.py)
 #      route_sign = "signed" (2026-11-10): tuyến thêm quét hiệu có dấu giữa hai nửa ảnh thay vì tổng (route_outputs). Lý do: SSM không biết token thuộc bên nào
@@ -286,7 +286,7 @@ class VMambaCXR(nn.Module):
                 values.append((stage, sum(c_rows) / len(c_rows), sum(d_values) / len(d_values)))
         return values
 
-    # FLOPs của phần quét selective scan cho một ảnh (utilities/tracking.py cộng vào tổng FLOPs), cùng quy ước 9·L·K·D·N với v1 / v2
+    # FLOPs của phần quét selective scan cho một ảnh (utilities/tracking.py cộng vào tổng FLOPs), cùng quy ước 9·L·K·D·N với v1 / v3
     def uncounted_flops(self, height, width):
         total = 0
         for stage, layer in enumerate(self.backbone.layers):
