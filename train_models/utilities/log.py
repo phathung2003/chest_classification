@@ -64,6 +64,9 @@ class TqdmComma(tqdm):
             text = text.replace(plain, grouped, 1)
         text = text.replace("s/ batch", " s/batch")
 
+        # Bỏ khoảng trắng đệm trước tốc độ (tqdm đệm tốc độ < 10 thành 5 ký tự)
+        text = text.replace(",  ", ", ", 1)
+
         # Cắt dòng theo chiều rộng console
         return disp_trim(text, ncols - 1) if ncols else text
 
@@ -277,9 +280,10 @@ class GPUMonitor:
 
         # Thêm từng số liệu đã đọc được
         if snapshot["utilization"] is not None:
-            parts.append(f"GPU {snapshot['utilization']:.0f}%")
+            clock = f" ({snapshot['sm_clock_mhz']:,.0f} MHz)" if snapshot["sm_clock_mhz"] is not None else ""
+            parts.append(f"GPU: {snapshot['utilization']:.0f}%{clock}")
         if snapshot["memory_used_mb"] is not None:
-            parts.append(f"VRAM {snapshot['memory_used_mb'] / 1024:,.2f}/{snapshot['memory_total_mb'] / 1024:,.2f} GB")
+            parts.append(f"VRAM: {snapshot['memory_used_mb'] / 1024:,.2f}/{snapshot['memory_total_mb'] / 1024:,.2f} GB")
         if snapshot["power_w"] is not None:
             parts.append(f"{snapshot['power_w']:.0f} W")
         if snapshot["temperature_c"] is not None:
@@ -299,6 +303,20 @@ def progress_bar(iterable, description, device):
     # Tạo thanh tiến trình
     bar = TqdmComma(iterable, desc = description, unit = " batch", leave = False, dynamic_ncols = True)
 
+    # Chiều rộng thanh: stderr qua pipe (tee của hàng đợi) --> tqdm không đo được cửa sổ, đo lại qua stdin mỗi lần vẽ (theo kịp khi đổi cỡ cửa sổ)
+    if not sys.stderr.isatty():
+
+        # Đo chiều rộng cửa sổ qua stdin (lỗi đo --> giữ chiều rộng lần trước, không làm dừng huấn luyện)
+        def console_width(_):
+            try:
+                return os.get_terminal_size(sys.stdin.fileno()).columns, None
+            except (OSError, ValueError, AttributeError):
+                return bar.ncols, None
+
+        # stdin là console --> dùng phép đo này
+        if console_width(None)[0] is not None:
+            bar.dynamic_ncols = console_width
+
     # Gắn monitor GPU (chỉ khi chạy trên GPU)
     bar.gpu_monitor = GPUMonitor.get() if device.type == "cuda" else None
 
@@ -309,7 +327,7 @@ def progress_bar(iterable, description, device):
 def update_progress(bar, **values):
 
     # Các giá trị cần hiển thị
-    parts = [f"{key} {value:,.4f}" if isinstance(value, float) else f"{key} {value:,}" for key, value in values.items()]
+    parts = [f"{key.capitalize()}: {value:,.4f}" if isinstance(value, float) else f"{key.capitalize()}: {value:,}" for key, value in values.items()]
 
     # Thêm số liệu GPU
     if bar.gpu_monitor is not None:
