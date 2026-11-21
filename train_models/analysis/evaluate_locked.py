@@ -40,6 +40,8 @@ import models.convnext_tiny as convnext
 import models.densenet121 as densenet
 import models.stitch_cxr as stx
 import models.stitch_cxr_s16 as s16
+import models.stitch_duo as duo
+import models.stitch_mambaout as mo
 import models.vmamba_cxr as vmx
 from training.evaluate import evaluate
 from utilities.data import create_dataloader, load_dataset, transform_setting
@@ -131,7 +133,8 @@ def probability_difference(saved, scored, classes, key_column):
 # Trả về: Mô hình
 def build_model(settings, number_of_classes):
     model_name = settings["model_name"]
-    kwargs = {key: value for key, value in settings["model_kwargs"].items() if key != "init_from"}
+    distill_keys = ("teacher_sha256", "distill_lambda", "distill_code_sha256")    # Học trò chưng cất (models/run_kd.py, run_hkd.py): chỉ ghi chữ ký, cùng kiến trúc lớp gốc
+    kwargs = {key: value for key, value in settings["model_kwargs"].items() if key != "init_from" and key not in distill_keys}
     if model_name.startswith(densenet.MODEL_NAME):
         return densenet.DenseNetBaseline(num_classes = number_of_classes)
     if model_name.startswith(convnext.MODEL_NAME):
@@ -144,6 +147,12 @@ def build_model(settings, number_of_classes):
     if model_name.startswith("MambaVision-T CXR"):                             # Đối chứng MambaVision-T (models/mambavision_cxr.py); nạp muộn vì mã gốc cần mamba-ssm và einops
         import models.mambavision_cxr as mvx
         return mvx.MambaVisionCXR(num_classes = number_of_classes, pretrained = False, **{**kwargs, "grad_checkpoint": False})
+    if model_name.startswith(duo.MODEL_NAME):                                  # Lai song song (models/stitch_duo.py): lớp nối đã huấn luyện nằm trong best_model.pt
+        kwargs.pop("pinned_sha256", None)
+        return duo.StitchDuoCXR(num_classes = number_of_classes, pretrained = False, **{**kwargs, "grad_checkpoint": False})
+    if model_name.startswith(mo.MODEL_NAME):                                   # Đối chứng ccoo (models/stitch_mambaout.py): lớp nối đã huấn luyện nằm trong best_model.pt
+        kwargs.pop("pinned_sha256", None)
+        return mo.StitchMambaOutCXR(num_classes = number_of_classes, pretrained = False, **{**kwargs, "grad_checkpoint": False})
     if model_name.startswith(stx.MODEL_NAME) and f" {s16.VARIANT} " in model_name:  # ccmm bước 16 (models/stitch_cxr_s16.py): xét trước nhánh ccmm vì chung tiền tố tên
         kwargs.pop("pinned_sha256", None)
         return s16.StitchS16CXR(num_classes = number_of_classes, pretrained = False, **{**kwargs, "grad_checkpoint": False})
