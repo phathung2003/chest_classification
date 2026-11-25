@@ -1,5 +1,5 @@
-# Kiểm thử ConvNeXt-VMamba DQ / XA CXR (models/dq_mamba.py, hướng B): α = 0 trùng ccmm, DQ khớp phép quét viết tay bằng vòng lặp, số tham số hai đầu gần nhau,
-# gradient, tham số không weight decay, ghim SHA-256 của models/stitch_cxr.py, tên mô hình.
+# Kiểm thử ConvNeXt-VMamba DQ / XA CXR (models/dq_mamba.py, hướng B): α = 0 trùng ccmm, DQ khớp phép quét viết tay bằng vòng lặp, đổi thứ tự token bệnh chỉ
+# hoán vị logit, số tham số hai đầu gần nhau, gradient, tham số không weight decay, ghim SHA-256 của models/stitch_cxr.py, tên mô hình.
 # Không cần GPU. WSL2: conda activate mamba-t29 && CUDA_VISIBLE_DEVICES= python tests/test_dq_mamba.py
 # Có GPU thì chạy thêm test_gpu_*: kernel selective_scan_fn khớp bản tham chiếu, một bước huấn luyện BF16 ở chế độ tất định
 
@@ -44,6 +44,7 @@ def loop_reference(module, tokens):
         parts = sequence @ module.x_projs[g].T
         dt, B, C = parts.split([r, n, n], -1)
         delta = F.softplus(dt @ module.dt_projs[g].T + module.dt_projs_bias[g * inner:(g + 1) * inner])
+        delta[:, length:] = 0                                               # Δ = 0 ở token bệnh
         A = -torch.exp(module.A_logs[g * inner:(g + 1) * inner])
         D = module.Ds[g * inner:(g + 1) * inner]
         state, outputs = torch.zeros(batch, inner, n), []
@@ -65,6 +66,21 @@ def test_scan_matches_loop():
         got = module(tokens)
     assert got.shape == (2, 3)
     assert torch.allclose(got.double(), expected, atol = 1e-5), (got, expected)
+
+
+# Đổi thứ tự token bệnh (cùng vector trọng số và bias của từng bệnh) chỉ hoán vị logit: mọi bệnh đọc cùng trạng thái cuối của ảnh (prereg mục 7, dòng 2026-11-25 17:15)
+def test_query_order_invariant():
+    torch.manual_seed(5)
+    module = dq.DiseaseQueryScan(4, 5, dim = 8, d_state = 4, expand = 2, dt_rank = 2).double()
+    tokens = torch.randn(2, 6, 5, dtype = torch.float64)
+    order = torch.tensor([3, 1, 0, 2])
+    with torch.no_grad():
+        module.queries.normal_()                                            # Token bệnh cỡ 1 (khởi tạo thật 0,02) để thứ tự, nếu còn ảnh hưởng, lộ rõ
+        expected = module(tokens)[:, order]
+        for name in ("queries", "class_weight", "class_bias"):
+            getattr(module, name).copy_(getattr(module, name)[order])
+        got = module(tokens)
+    assert torch.allclose(got, expected, atol = 1e-10), (got - expected).abs().max()
 
 
 # α = 0: logit trùng ccmm có cùng trọng số; đặc trưng GAP đúng đường classifier của VMamba

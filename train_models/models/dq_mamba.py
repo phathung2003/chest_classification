@@ -29,8 +29,10 @@ from models.vmamba_cxr import sha256_file
 # readout "dq" (DQ-Mamba, đề xuất): 14 token bệnh học được nối sau 256 token ảnh; quét chọn lọc Mamba-1 hai chiều (selective_scan_fn của mamba-ssm, kernel
 #   MambaVision đã dùng trong môi trường này): chiều thuận [ảnh theo hàng; 14 token bệnh], chiều nghịch [ảnh đảo ngược; 14 token bệnh]; mỗi chiều một bộ x_proj, Δ, A, D;
 #   d_state 64, d_inner 512, không conv1d. Đầu ra ở 14 vị trí token bệnh cộng hai chiều, nhân cổng SiLU, chiếu 512 --> 256, mỗi bệnh một vector trọng số --> logit
-#   ** Cơ chế: token ảnh ghi vào trạng thái theo B, Δ phụ thuộc nội dung ảnh; token bệnh đọc bằng C, Δ của riêng nó, nên trọng số gom trên 256 vị trí khác nhau
-#      theo bệnh (tương đương attention tuyến tính có suy giảm theo vị trí). Token bệnh sau cũng đọc phần ghi của token bệnh trước (hằng số, không phụ thuộc ảnh)
+#   ** Cơ chế: token ảnh ghi vào trạng thái theo B, Δ phụ thuộc nội dung ảnh; token bệnh đọc trạng thái cuối của ảnh bằng C của nó, nên trọng số gom trên
+#      256 vị trí khác nhau theo bệnh (tương đương attention tuyến tính có suy giảm theo vị trí). Δ = 0 ở token bệnh (không ghi, không suy giảm), nên thứ tự
+#      14 token bệnh không ảnh hưởng (sửa 25/11 trước lượt GPU đầu tiên, prereg mục 7 dòng 2026-11-25 17:15; bản 23/11 cho token bệnh Δ riêng nên bệnh
+#      đứng sau đọc trạng thái đã suy giảm qua các token bệnh đứng trước)
 # readout "xa" (đối chứng cùng cỡ): 14 truy vấn học được, cross-attention softmax 8 đầu lên 256 token ảnh (cộng mã vị trí học được), rồi FFN 256 --> 576 --> 256
 # Hai đầu nhận cùng đặc trưng: token stage 4 sau LayerNorm2d của VMamba (đúng đặc trưng mà GAP của ccmm lấy trung bình), cùng phép chiếu 768 --> 256,
 # cùng khoảng 0,83 triệu tham số (tests/test_dq_mamba.py in số cụ thể)
@@ -90,18 +92,22 @@ class DiseaseQueryScan(nn.Module):
         sequence = torch.stack([torch.cat([image, query], dim = 1), torch.cat([image.flip(1), query], dim = 1)], dim = 1)     # (b, 2, L + K, inner)
         parts = torch.einsum("bgli,goi->bglo", sequence, self.x_projs)
         dt, B, C = parts.split([self.dt_rank, self.d_state, self.d_state], dim = -1)
-        dt = torch.einsum("bglr,gir->bgil", dt, self.dt_projs)                                     # (b, 2, inner, L + K)
+        dt = torch.einsum("bglr,gir->bgil", dt[:, :, :length], self.dt_projs)                    # (b, 2, inner, L): chỉ token ảnh
 
-        # step 3. Quét chọn lọc (fp32): kênh [0, inner) dùng B, C của chiều 0, kênh [inner, 2 · inner) dùng của chiều 1
+        # step 3. Δ = softplus(dt + bias) ở token ảnh (fp32, ngưỡng 20 như kernel); Δ = 0 ở token bệnh: không ghi, không suy giảm trạng thái,
+        #         nên mọi bệnh đọc cùng trạng thái cuối của ảnh và thứ tự 14 token bệnh không ảnh hưởng (prereg mục 7, dòng 2026-11-25 17:15)
         total = sequence.size(2)
+        delta = F.pad(F.softplus(dt.float() + self.dt_projs_bias.float().view(2, self.inner, 1)), (0, total - length))
+
+        # step 4. Quét chọn lọc (fp32): kênh [0, inner) dùng B, C của chiều 0, kênh [inner, 2 · inner) dùng của chiều 1
         scan = selective_scan_fn if tokens.is_cuda else selective_scan_ref                         # CPU (kiểm thử): bản PyTorch tham chiếu của mamba-ssm
         y = scan(sequence.transpose(2, 3).reshape(batch, 2 * self.inner, total).float().contiguous(),
-                 dt.reshape(batch, 2 * self.inner, total).float().contiguous(),
+                 delta.reshape(batch, 2 * self.inner, total).contiguous(),
                  -torch.exp(self.A_logs.float()),
                  B.transpose(2, 3).float().contiguous(), C.transpose(2, 3).float().contiguous(),
-                 D = self.Ds.float(), delta_bias = self.dt_projs_bias.float(), delta_softplus = True)
+                 D = self.Ds.float())
 
-        # step 4. Đầu ra ở vị trí token bệnh, cộng hai chiều, cổng SiLU, chiếu về dim, logit theo vector của từng bệnh
+        # step 5. Đầu ra ở vị trí token bệnh, cộng hai chiều, cổng SiLU, chiếu về dim, logit theo vector của từng bệnh
         y = y.view(batch, 2, self.inner, total)[..., length:].sum(dim = 1).transpose(1, 2)         # (b, K, inner)
         out = self.out_proj((y * F.silu(z[:, length:].float())).to(z.dtype))
         return (out * self.class_weight).sum(dim = -1) + self.class_bias
