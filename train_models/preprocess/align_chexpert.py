@@ -23,8 +23,8 @@ from utilities.log import TqdmComma
 # Căn đường giữa cơ thể về giữa ảnh cho CheXpert (cùng cách với preprocess/align_midline.py của NIH), đệm đen thành ảnh vuông, rồi resize.
 #   Đọc danh sách ảnh từ dataset/chexpert/train_folds.csv và test.csv (notebook preprocess/chexpert.ipynb chạy trước).
 #   x_mid = trung bình hoành độ trọng tâm phổi trái và phổi phải (mặt nạ CheXmask CheXpert.csv, thư mục OriginalResolution, quy về pixel ảnh gốc),
-#   dx = round(W / 2 - x_mid), dịch ngang dx pixel (đệm 0), đệm đen trên-dưới hoặc trái-phải cho đủ vuông (ảnh CheXpert không vuông, không cắt
-#   mất phổi, không méo), resize LANCZOS về <kích thước>, PNG xám.
+#   dx = round(W / 2 - x_mid), đệm đen trên-dưới hoặc trái-phải cho đủ vuông (ảnh CheXpert không vuông, không cắt mất phổi, không méo),
+#   rồi dịch ngang dx pixel trên ảnh đã đệm (đệm 0), resize LANCZOS về <kích thước>, PNG xám.
 # Mặt nạ có Dice RCA (Mean) < --rca-min, thiếu dòng CheXmask hoặc mặt nạ rỗng: không dịch (dx = 0), vẫn đệm vuông, ghi lý do.
 # Kết quả: dataset/chexpert/images_<kích thước>_aligned/ và dataset/chexpert/alignment_midline.csv
 # (dx, pad_left, pad_top theo pixel ảnh gốc: áp cùng phép biến đổi cho hộp bao khi phân tích vị trí).
@@ -84,7 +84,8 @@ def align_image(job):
         side = max(width, height)
         pad_left, pad_top = (side - width) // 2, (side - height) // 2
         if not target.exists():
-            square, pad_left, pad_top = pad_square(shift_horizontal(np.asarray(image.convert("L")), dx))
+            square, pad_left, pad_top = pad_square(np.asarray(image.convert("L")))
+            square = shift_horizontal(square, dx)                                   # Đệm trước rồi dịch: phần dịch ra nằm trong vùng đệm, không mất ảnh khi |dx| <= pad_left
             resized = Image.fromarray(square).resize((size, size), Image.Resampling.LANCZOS)
             temporary = target.with_name(f"{target.stem}.part.png")
             resized.save(temporary, format = "PNG")
